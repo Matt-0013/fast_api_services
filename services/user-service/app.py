@@ -4,17 +4,19 @@ Handles CRUD operations for users with in-memory storage for demo
 """
 from fastapi import FastAPI, HTTPException
 from fastapi.middleware.cors import CORSMiddleware
-from pydantic import BaseModel
+from pydantic import BaseModel, EmailStr
 from datetime import datetime
 from typing import List, Optional
+import threading
 
 # In-memory storage for demo (replace with database in production)
 users_store = {}
 next_user_id = 1
+store_lock = threading.Lock()  # Thread safety for concurrent access
 
 # Pydantic Models
 class UserBase(BaseModel):
-    email: str
+    email: EmailStr
     username: str
     full_name: str
 
@@ -22,7 +24,7 @@ class UserCreate(UserBase):
     pass
 
 class UserUpdate(BaseModel):
-    email: Optional[str] = None
+    email: Optional[EmailStr] = None
     username: Optional[str] = None
     full_name: Optional[str] = None
 
@@ -43,12 +45,12 @@ app = FastAPI(
     redoc_url="/redoc"
 )
 
-# CORS middleware
+# CORS middleware - restrict in production
 app.add_middleware(
     CORSMiddleware,
-    allow_origins=["*"],
+    allow_origins=["http://localhost:3000", "http://localhost:8000"],  # Add your frontend URLs
     allow_credentials=True,
-    allow_methods=["*"],
+    allow_methods=["GET", "POST", "PUT", "DELETE"],
     allow_headers=["*"],
 )
 
