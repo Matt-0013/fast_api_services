@@ -4,29 +4,25 @@ Handles CRUD operations for orders linked with users
 """
 from fastapi import FastAPI, HTTPException, Depends
 from fastapi.middleware.cors import CORSMiddleware
-from pydantic import BaseModel
-from sqlalchemy import create_engine, Column, Integer, String, Float, DateTime, ForeignKey, MetaData
+from pydantic import BaseModel, validator
+from datetime import datetime
+from typing import List, Optional
+import os
+import httpx
+from sqlalchemy import create_engine, Column, Integer, String, Float, DateTime
 from sqlalchemy.ext.declarative import declarative_base
 from sqlalchemy.orm import sessionmaker, Session
-from datetime import datetime
-import os
-from typing import List, Optional
-import pymysql
-import requests
 
-# Database configuration - use in-memory SQLite for demo
-DATABASE_URL = os.getenv(
-    "DATABASE_URL", 
-    "sqlite:///./orders.db"
-)
-
-# User service URL for validation
-USER_SERVICE_URL = os.getenv("USER_SERVICE_URL", "http://localhost:8001")
+# Database configuration
+DATABASE_URL = os.getenv("DATABASE_URL", "sqlite:///./orders.db")
 
 # SQLAlchemy setup
 engine = create_engine(DATABASE_URL)
 SessionLocal = sessionmaker(autocommit=False, autoflush=False, bind=engine)
 Base = declarative_base()
+
+# User service URL for validation
+USER_SERVICE_URL = os.getenv("USER_SERVICE_URL", "http://localhost:8001")
 
 # Database Models
 class OrderDB(Base):
@@ -42,6 +38,13 @@ class OrderDB(Base):
     created_at = Column(DateTime, default=datetime.utcnow)
     updated_at = Column(DateTime, default=datetime.utcnow, onupdate=datetime.utcnow)
 
+# Create tables
+try:
+    Base.metadata.create_all(bind=engine)
+except Exception as e:
+    print(f"Database connection error: {e}")
+    print("Running in standalone mode")
+
 # Pydantic Models
 class OrderBase(BaseModel):
     user_id: int
@@ -49,6 +52,25 @@ class OrderBase(BaseModel):
     quantity: int
     price: float
     status: Optional[str] = "pending"
+    
+    @validator('quantity')
+    def quantity_must_be_positive(cls, v):
+        if v <= 0:
+            raise ValueError('Quantity must be positive')
+        return v
+    
+    @validator('price')
+    def price_must_be_positive(cls, v):
+        if v <= 0:
+            raise ValueError('Price must be positive')
+        return v
+    
+    @validator('status')
+    def validate_status(cls, v):
+        valid_statuses = ['pending', 'processing', 'completed', 'cancelled']
+        if v not in valid_statuses:
+            raise ValueError(f'Status must be one of: {valid_statuses}')
+        return v
 
 class OrderCreate(OrderBase):
     pass
@@ -58,6 +80,26 @@ class OrderUpdate(BaseModel):
     quantity: Optional[int] = None
     price: Optional[float] = None
     status: Optional[str] = None
+    
+    @validator('quantity')
+    def quantity_must_be_positive(cls, v):
+        if v is not None and v <= 0:
+            raise ValueError('Quantity must be positive')
+        return v
+    
+    @validator('price')
+    def price_must_be_positive(cls, v):
+        if v is not None and v <= 0:
+            raise ValueError('Price must be positive')
+        return v
+    
+    @validator('status')
+    def validate_status(cls, v):
+        if v is not None:
+            valid_statuses = ['pending', 'processing', 'completed', 'cancelled']
+            if v not in valid_statuses:
+                raise ValueError(f'Status must be one of: {valid_statuses}')
+        return v
 
 class Order(OrderBase):
     id: int
@@ -68,13 +110,6 @@ class Order(OrderBase):
     class Config:
         from_attributes = True
 
-# Create tables (in production, use migrations)
-try:
-    Base.metadata.create_all(bind=engine)
-except Exception as e:
-    print(f"Database connection error: {e}")
-    print("Running in standalone mode without database")
-
 # FastAPI app
 app = FastAPI(
     title="Order Service",
@@ -84,36 +119,33 @@ app = FastAPI(
     redoc_url="/redoc"
 )
 
-# CORS middleware
+# CORS middleware - restrict in production
 app.add_middleware(
     CORSMiddleware,
-    allow_origins=["*"],
+    allow_origins=["http://localhost:3000", "http://localhost:8000"],  # Add your frontend URLs
     allow_credentials=True,
-    allow_methods=["*"],
+    allow_methods=["GET", "POST", "PUT", "DELETE"],
     allow_headers=["*"],
 )
 
-# Dependency to get database session
+# Database dependency
 def get_db():
     db = SessionLocal()
     try:
         yield db
-    except:
-        # Return None if database is not available
-        yield None
     finally:
-        if db:
-            db.close()
+        db.close()
 
 # Helper function to validate user exists
 async def validate_user_exists(user_id: int) -> bool:
     """Validate if user exists by calling user service"""
-    try:
-        response = requests.get(f"{USER_SERVICE_URL}/users/{user_id}", timeout=5)
-        return response.status_code == 200
-    except:
-        # If user service is not available, assume user exists for demo
-        return True
+    async with httpx.AsyncClient() as client:
+        try:
+            response = await client.get(f"{USER_SERVICE_URL}/users/{user_id}", timeout=5.0)
+            return response.status_code == 200
+        except httpx.RequestError:
+            # If user service is not available, return False for data integrity
+            return False
 
 # Health check endpoint
 @app.get("/health")
@@ -133,29 +165,19 @@ async def create_order(order: OrderCreate, db: Session = Depends(get_db)):
     if not await validate_user_exists(order.user_id):
         raise HTTPException(status_code=404, detail="User not found")
     
-    if db is None:
-        # Simulate order creation without database
-        total_amount = order.quantity * order.price
-        return {
-            "id": 1,
-            "user_id": order.user_id,
-            "product_name": order.product_name,
-            "quantity": order.quantity,
-            "price": order.price,
-            "total_amount": total_amount,
-            "status": order.status,
-            "created_at": datetime.utcnow(),
-            "updated_at": datetime.utcnow()
-        }
-    
     # Calculate total amount
     total_amount = order.quantity * order.price
     
     # Create new order
     db_order = OrderDB(
-        **order.dict(),
-        total_amount=total_amount
+        user_id=order.user_id,
+        product_name=order.product_name,
+        quantity=order.quantity,
+        price=order.price,
+        total_amount=total_amount,
+        status=order.status
     )
+    
     db.add(db_order)
     db.commit()
     db.refresh(db_order)
@@ -165,32 +187,11 @@ async def create_order(order: OrderCreate, db: Session = Depends(get_db)):
 @app.get("/orders", response_model=List[Order])
 async def get_orders(skip: int = 0, limit: int = 100, db: Session = Depends(get_db)):
     """Get all orders with pagination"""
-    if db is None:
-        # Return sample orders without database
-        return [
-            {
-                "id": 1,
-                "user_id": 1,
-                "product_name": "Laptop",
-                "quantity": 1,
-                "price": 999.99,
-                "total_amount": 999.99,
-                "status": "completed",
-                "created_at": datetime.utcnow(),
-                "updated_at": datetime.utcnow()
-            },
-            {
-                "id": 2,
-                "user_id": 2,
-                "product_name": "Mouse",
-                "quantity": 2,
-                "price": 29.99,
-                "total_amount": 59.98,
-                "status": "pending",
-                "created_at": datetime.utcnow(),
-                "updated_at": datetime.utcnow()
-            }
-        ]
+    # Validate pagination parameters
+    if skip < 0:
+        raise HTTPException(status_code=400, detail="Skip must be non-negative")
+    if limit <= 0 or limit > 1000:
+        raise HTTPException(status_code=400, detail="Limit must be between 1 and 1000")
     
     orders = db.query(OrderDB).offset(skip).limit(limit).all()
     return orders
@@ -198,28 +199,11 @@ async def get_orders(skip: int = 0, limit: int = 100, db: Session = Depends(get_
 @app.get("/orders/{order_id}", response_model=Order)
 async def get_order(order_id: int, db: Session = Depends(get_db)):
     """Get a specific order by ID"""
-    if db is None:
-        # Return sample order without database
-        if order_id == 1:
-            return {
-                "id": 1,
-                "user_id": 1,
-                "product_name": "Laptop",
-                "quantity": 1,
-                "price": 999.99,
-                "total_amount": 999.99,
-                "status": "completed",
-                "created_at": datetime.utcnow(),
-                "updated_at": datetime.utcnow()
-            }
-        else:
-            raise HTTPException(status_code=404, detail="Order not found")
-    
-    db_order = db.query(OrderDB).filter(OrderDB.id == order_id).first()
-    if db_order is None:
+    order = db.query(OrderDB).filter(OrderDB.id == order_id).first()
+    if not order:
         raise HTTPException(status_code=404, detail="Order not found")
     
-    return db_order
+    return order
 
 @app.get("/orders/user/{user_id}", response_model=List[Order])
 async def get_user_orders(user_id: int, db: Session = Depends(get_db)):
@@ -228,91 +212,61 @@ async def get_user_orders(user_id: int, db: Session = Depends(get_db)):
     if not await validate_user_exists(user_id):
         raise HTTPException(status_code=404, detail="User not found")
     
-    if db is None:
-        # Return sample orders for user without database
-        return [
-            {
-                "id": 1,
-                "user_id": user_id,
-                "product_name": "Laptop",
-                "quantity": 1,
-                "price": 999.99,
-                "total_amount": 999.99,
-                "status": "completed",
-                "created_at": datetime.utcnow(),
-                "updated_at": datetime.utcnow()
-            }
-        ]
-    
     orders = db.query(OrderDB).filter(OrderDB.user_id == user_id).all()
     return orders
 
 @app.put("/orders/{order_id}", response_model=Order)
 async def update_order(order_id: int, order_update: OrderUpdate, db: Session = Depends(get_db)):
     """Update a specific order"""
-    if db is None:
-        # Simulate order update without database
-        if order_id == 1:
-            return {
-                "id": 1,
-                "user_id": 1,
-                "product_name": order_update.product_name or "Laptop",
-                "quantity": order_update.quantity or 1,
-                "price": order_update.price or 999.99,
-                "total_amount": (order_update.quantity or 1) * (order_update.price or 999.99),
-                "status": order_update.status or "pending",
-                "created_at": datetime.utcnow(),
-                "updated_at": datetime.utcnow()
-            }
-        else:
-            raise HTTPException(status_code=404, detail="Order not found")
-    
-    db_order = db.query(OrderDB).filter(OrderDB.id == order_id).first()
-    if db_order is None:
+    order = db.query(OrderDB).filter(OrderDB.id == order_id).first()
+    if not order:
         raise HTTPException(status_code=404, detail="Order not found")
     
     # Update fields
     update_data = order_update.dict(exclude_unset=True)
     for field, value in update_data.items():
-        setattr(db_order, field, value)
+        setattr(order, field, value)
     
     # Recalculate total amount if quantity or price changed
     if 'quantity' in update_data or 'price' in update_data:
-        setattr(db_order, 'total_amount', db_order.quantity * db_order.price)
+        setattr(order, 'total_amount', order.quantity * order.price)
     
-    # Updated automatically by SQLAlchemy onupdate
     db.commit()
-    db.refresh(db_order)
+    db.refresh(order)
     
-    return db_order
+    return order
 
-@app.delete("/orders/{order_id}")
+@app.delete("/orders/{order_id}", status_code=204)
 async def delete_order(order_id: int, db: Session = Depends(get_db)):
     """Delete a specific order"""
-    if db is None:
-        # Simulate order deletion without database
-        if order_id == 1:
-            return {"message": "Order deleted successfully"}
-        else:
-            raise HTTPException(status_code=404, detail="Order not found")
-    
-    db_order = db.query(OrderDB).filter(OrderDB.id == order_id).first()
-    if db_order is None:
+    order = db.query(OrderDB).filter(OrderDB.id == order_id).first()
+    if not order:
         raise HTTPException(status_code=404, detail="Order not found")
     
-    db.delete(db_order)
+    db.delete(order)
     db.commit()
     
-    return {"message": "Order deleted successfully"}
+    # Return 204 No Content as per REST standards
 
 # API metrics endpoint
 @app.get("/metrics")
-async def get_metrics():
+async def get_metrics(db: Session = Depends(get_db)):
     """Metrics endpoint for monitoring"""
+    total_orders = db.query(OrderDB).count()
+    
+    # Get order status counts
+    order_statuses = {}
+    orders = db.query(OrderDB).all()
+    for order in orders:
+        status = order.status
+        order_statuses[status] = order_statuses.get(status, 0) + 1
+    
     return {
         "service": "order-service",
         "version": "1.0.0",
         "uptime": "active",
+        "total_orders": total_orders,
+        "order_statuses": order_statuses,
         "endpoints": [
             "/health",
             "/orders",
