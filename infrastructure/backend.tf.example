@@ -1,0 +1,35 @@
+# Terraform Remote State Backend Configuration
+# Rename this file to backend.tf and customize for your environment
+
+terraform {
+  backend "s3" {
+    # S3 bucket for storing Terraform state
+    bucket = "your-terraform-state-bucket-name"
+    key    = "microservices/terraform.tfstate"
+    region = "us-west-2"
+    
+    # DynamoDB table for state locking
+    dynamodb_table = "terraform-state-locks"
+    
+    # Enable encryption
+    encrypt = true
+  }
+}
+
+# To set up the remote state backend:
+# 1. Create an S3 bucket for state storage:
+#    aws s3 mb s3://your-terraform-state-bucket-name --region us-west-2
+#
+# 2. Enable versioning on the bucket:
+#    aws s3api put-bucket-versioning --bucket your-terraform-state-bucket-name \
+#      --versioning-configuration Status=Enabled
+#
+# 3. Create a DynamoDB table for state locking:
+#    aws dynamodb create-table --table-name terraform-state-locks \
+#      --attribute-definitions AttributeName=LockID,AttributeType=S \
+#      --key-schema AttributeName=LockID,KeyType=HASH \
+#      --provisioned-throughput ReadCapacityUnits=5,WriteCapacityUnits=5
+#
+# 4. Configure appropriate IAM permissions for Terraform to access S3 and DynamoDB
+# 5. Rename this file to backend.tf and update the bucket name
+# 6. Run terraform init to migrate state to remote backend
