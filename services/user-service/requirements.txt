@@ -1,0 +1,6 @@
+# User Service Dependencies
+fastapi>=0.116.1
+uvicorn>=0.35.0
+pydantic>=2.11.9
+email-validator>=2.3.0
+python-dotenv>=1.1.1
