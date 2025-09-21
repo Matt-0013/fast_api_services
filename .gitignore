@@ -1,0 +1,34 @@
+Python cache
+
+pycache/
+*.pyc
+*.pyo
+*.pyd
+
+Virtual environments
+
+.venv/
+env/
+venv/
+
+Databases (local only, don’t push to GitHub)
+
+*.db
+
+Environment files
+
+.env
+.env.local
+
+Logs
+
+*.log
+
+pytest cache
+
+.pytest_cache/
+
+IDE/editor
+
+.vscode/
+.idea/

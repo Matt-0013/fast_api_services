@@ -1,48 +1,45 @@
-# Docker ignore file for microservices
 # Version control
 .git
 .gitignore
 .gitattributes
 
-# Python
-__pycache__
-*.pyc
+# Python caches & venvs
+__pycache__/
+*.py[cod]
 *.pyo
-*.pyd
 .Python
-env
-pip-log.txt
-pip-delete-this-directory.txt
-.tox
-.coverage
-.coverage.*
-.cache
-nosetests.xml
-coverage.xml
-*.cover
-*.log
-.git
-.mypy_cache
-.pytest_cache
-.hypothesis
-
-# Virtual environments
-.env
-.venv
+*.so
+*.egg-info/
 env/
-venv/
+.venv/
 ENV/
 env.bak/
 venv.bak/
 
-# IDEs
+# Test & coverage artifacts
+tests/               # remove if you want to run tests in container
+.tox/
+.pytest_cache/
+.coverage
+.coverage.*
+.nosetests.xml
+coverage.xml
+*.cover
+*.log
+.hypothesis/
+
+# Build artifacts
+dist/
+build/
+
+# IDE/editor configs
 .vscode/
 .idea/
 *.swp
 *.swo
 *~
 
-# OS
+# OS files
 .DS_Store
 .DS_Store?
 ._*
@@ -51,39 +48,25 @@ venv.bak/
 ehthumbs.db
 Thumbs.db
 
-# Documentation and README files
-*.md
-docs/
-README*
-
-# Terraform files
+# Infrastructure
 infrastructure/
 *.tf
 *.tfvars
 *.tfstate*
 
-# Testing
-tests/
-.pytest_cache/
-.coverage
-
-# Build artifacts
-dist/
-build/
-*.egg-info/
-
 # Logs
 logs/
 *.log
 
-# Node modules (if any)
+# Node (if any)
 node_modules/
 npm-debug.log*
 
 # Environment files
-.env*
+.env
+.env.*
 !.env.example
 
-# Temporary files
+# Temp files
 tmp/
 temp/

@@ -1,4 +1,3 @@
-# User Service Dockerfile
 FROM python:3.11-slim
 
 # Set working directory
@@ -9,11 +8,9 @@ ENV PYTHONDONTWRITEBYTECODE=1
 ENV PYTHONUNBUFFERED=1
 
 # Install system dependencies
-RUN apt-get update \
-    && apt-get install -y --no-install-recommends \
-        gcc \
-        curl \
-        && rm -rf /var/lib/apt/lists/*
+RUN apt-get update && \
+    apt-get install -y --no-install-recommends gcc curl && \
+    rm -rf /var/lib/apt/lists/*
 
 # Copy requirements and install Python dependencies
 COPY requirements.txt .
@@ -30,9 +27,9 @@ USER appuser
 # Expose port
 EXPOSE 8001
 
-# Health check
+# Health check (JSON array format, no line continuation)
 HEALTHCHECK --interval=30s --timeout=30s --start-period=5s --retries=3 \
-  CMD curl -f http://localhost:8001/health || exit 1
+  CMD ["curl", "-f", "http://localhost:8001/health"] || exit 1
 
 # Run the application
 CMD ["uvicorn", "app:app", "--host", "0.0.0.0", "--port", "8001"]

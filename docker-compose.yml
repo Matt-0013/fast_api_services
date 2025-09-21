@@ -1,24 +1,24 @@
-# Docker Compose for DevOps Microservices Project
-version: '3.8'
+# Docker Compose for DevOps Microservices Project (MySQL-based)
+#version: '3.8'
 
 services:
-  # PostgreSQL Database
+  # MySQL Database
   database:
-    image: postgres:15-alpine
+    image: mysql:8.0
     container_name: microservices-db
     environment:
-      POSTGRES_DB: microservicesdb
-      POSTGRES_USER: dbadmin
-      POSTGRES_PASSWORD: ${DB_PASSWORD:?Database password must be set in environment}
-      POSTGRES_INITDB_ARGS: "--encoding=UTF-8"
+      MYSQL_DATABASE: microservicesdb
+      MYSQL_USER: dbadmin
+      MYSQL_PASSWORD: ${DB_PASSWORD:?Database password must be set in environment}
+      MYSQL_ROOT_PASSWORD: ${DB_ROOT_PASSWORD:?Root password must be set in environment}
     volumes:
-      - postgres_data:/var/lib/postgresql/data
+      - mysql_data:/var/lib/mysql
       - ./database/init.sql:/docker-entrypoint-initdb.d/init.sql:ro
-    # Removed host port mapping - database should only be accessible internally
+    # ports are commented out - database is only internal
     # ports:
-    #   - "5432:5432"
+    #   - "3306:3306"
     healthcheck:
-      test: ["CMD-SHELL", "pg_isready -U dbadmin -d microservicesdb"]
+      test: ["CMD-SHELL", "mysqladmin ping -h localhost -u dbadmin -p${DB_PASSWORD} || exit 1"]
       interval: 10s
       timeout: 5s
       retries: 5
@@ -33,9 +33,11 @@ services:
       dockerfile: Dockerfile
     container_name: user-service
     environment:
-      - DATABASE_URL=postgresql://dbadmin:${DB_PASSWORD:?Database password must be set}@database:5432/microservicesdb
-      - ORDER_SERVICE_URL=http://order-service:8002
+      - DATABASE_URL=mysql+pymysql://dbadmin:${DB_PASSWORD}@database:3306/microservicesdb
+      - ORDER_SERVICE_URL=http://order-service:8002   # (user-service)
+      - USER_SERVICE_URL=http://user-service:8001     # (order-service)
       - LOG_LEVEL=INFO
+
     ports:
       - "8001:8001"
     depends_on:
@@ -50,14 +52,6 @@ services:
     networks:
       - microservices-network
     restart: unless-stopped
-    deploy:
-      resources:
-        limits:
-          memory: 512M
-          cpus: '0.5'
-        reservations:
-          memory: 256M
-          cpus: '0.25'
 
   # Order Service
   order-service:
@@ -66,7 +60,7 @@ services:
       dockerfile: Dockerfile
     container_name: order-service
     environment:
-      - DATABASE_URL=postgresql://dbadmin:${DB_PASSWORD:?Database password must be set}@database:5432/microservicesdb
+      - DATABASE_URL=mysql://dbadmin:${DB_PASSWORD:?Database password must be set}@database:3306/microservicesdb
       - USER_SERVICE_URL=http://user-service:8001
       - LOG_LEVEL=INFO
     ports:
@@ -85,14 +79,6 @@ services:
     networks:
       - microservices-network
     restart: unless-stopped
-    deploy:
-      resources:
-        limits:
-          memory: 512M
-          cpus: '0.5'
-        reservations:
-          memory: 256M
-          cpus: '0.25'
 
   # Nginx Load Balancer (for production-like setup)
   nginx:
@@ -101,14 +87,10 @@ services:
     volumes:
       - ./nginx/nginx.conf:/etc/nginx/nginx.conf:ro
       - ./nginx/conf.d:/etc/nginx/conf.d:ro
+      - ./nginx/proxy_params:/etc/nginx/proxy_params:ro
     ports:
       - "80:80"
-      # SSL/TLS port commented out - requires SSL certificate configuration
-      # To enable HTTPS:
-      # 1. Add SSL certificates to nginx/ssl/ directory
-      # 2. Update nginx.conf with SSL server block
-      # 3. Uncomment the line below:
-      # - "443:443"
+      # - "443:443"  # enable if SSL configured
     depends_on:
       - user-service
       - order-service
@@ -121,14 +103,13 @@ services:
       - microservices-network
     restart: unless-stopped
 
-  # Redis Cache (for session management and caching)
+  # Redis Cache
   redis:
     image: redis:7-alpine
     container_name: microservices-redis
     command: redis-server --appendonly yes --requirepass ${REDIS_PASSWORD:?Redis password must be set in environment}
     volumes:
       - redis_data:/data
-    # Removed host port mapping - Redis should only be accessible internally
     # ports:
     #   - "6379:6379"
     healthcheck:
@@ -147,8 +128,6 @@ services:
     command:
       - '--config.file=/etc/prometheus/prometheus.yml'
       - '--storage.tsdb.path=/prometheus'
-      - '--web.console.libraries=/etc/prometheus/console_libraries'
-      - '--web.console.templates=/etc/prometheus/consoles'
       - '--storage.tsdb.retention.time=200h'
       - '--web.enable-lifecycle'
     volumes:
@@ -160,7 +139,7 @@ services:
       - microservices-network
     restart: unless-stopped
 
-  # Grafana (Monitoring Dashboard)
+  # Grafana
   grafana:
     image: grafana/grafana-oss:latest
     container_name: microservices-grafana
@@ -188,7 +167,7 @@ networks:
 
 # Volumes
 volumes:
-  postgres_data:
+  mysql_data:
     driver: local
   redis_data:
     driver: local

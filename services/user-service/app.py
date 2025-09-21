@@ -1,162 +1,183 @@
-"""
-User Service - Microservice for user management operations
-Handles CRUD operations for users with in-memory storage for demo
-"""
-from fastapi import FastAPI, HTTPException
-from fastapi.middleware.cors import CORSMiddleware
-from pydantic import BaseModel, EmailStr
-from datetime import datetime
-from typing import List, Optional
-import threading
+import os
+from datetime import datetime, timezone
+from typing import Optional, List
 
-# In-memory storage for demo (replace with database in production)
-users_store = {}
-next_user_id = 1
-store_lock = threading.Lock()  # Thread safety for concurrent access
+from fastapi import FastAPI, HTTPException, Depends, Query
+from fastapi.responses import Response
+from pydantic import BaseModel, field_validator, ConfigDict
+from sqlalchemy import Column, Integer, String, DateTime, create_engine
+from sqlalchemy.orm import declarative_base, sessionmaker, Session
 
-# Pydantic Models
+# Prometheus
+from prometheus_fastapi_instrumentator import Instrumentator
+from prometheus_client import Gauge, generate_latest, CONTENT_TYPE_LATEST , REGISTRY
+
+# -------------------------
+# Database Setup
+# -------------------------
+Base = declarative_base()
+DATABASE_URL = os.getenv("DATABASE_URL", "sqlite:///./users.db")
+if DATABASE_URL.startswith("mysql://"):
+    DATABASE_URL = DATABASE_URL.replace("mysql://", "mysql+pymysql://", 1)
+
+connect_args = {"check_same_thread": False} if DATABASE_URL.startswith("sqlite://") else {}
+engine = create_engine(DATABASE_URL, connect_args=connect_args)
+SessionLocal = sessionmaker(bind=engine, autoflush=False, autocommit=False)
+
+
+def get_db():
+    db = SessionLocal()
+    try:
+        yield db
+    finally:
+        db.close()
+
+
+# -------------------------
+# SQLAlchemy Model
+# -------------------------
+class UserDB(Base):
+    __tablename__ = "users"
+
+    id = Column(Integer, primary_key=True, index=True)
+    username = Column(String(50), nullable=False, unique=True)
+    email = Column(String(100), nullable=False, unique=True)
+    full_name = Column(String(100), nullable=True)
+    created_at = Column(DateTime, nullable=False, default=lambda: datetime.now(timezone.utc))
+    updated_at = Column(DateTime, nullable=True, default=lambda: datetime.now(timezone.utc), onupdate=lambda: datetime.now(timezone.utc))
+
+    def __init__(self, **kwargs):
+        super().__init__(**kwargs)
+        if self.created_at is None:
+            self.created_at = datetime.now(timezone.utc)
+        if self.updated_at is None:
+            self.updated_at = datetime.now(timezone.utc)
+
+
+# Ensure table exists
+Base.metadata.create_all(bind=engine)
+
+
+# -------------------------
+# Pydantic Schemas
+# -------------------------
 class UserBase(BaseModel):
-    email: EmailStr
     username: str
-    full_name: str
+    email: str
+    full_name: Optional[str] = None
+
+    @field_validator("username")
+    @classmethod
+    def validate_username(cls, v):
+        if not v or len(v.strip()) == 0:
+            raise ValueError("Username cannot be empty")
+        return v.strip()
+
+    @field_validator("email")
+    @classmethod
+    def validate_email(cls, v):
+        if not v or "@" not in v:
+            raise ValueError("Invalid email address")
+        return v.strip()
+
 
 class UserCreate(UserBase):
     pass
 
+
 class UserUpdate(BaseModel):
-    email: Optional[EmailStr] = None
     username: Optional[str] = None
+    email: Optional[str] = None
     full_name: Optional[str] = None
 
-class User(UserBase):
+    model_config = ConfigDict(from_attributes=True)
+
+
+class UserOut(UserBase):
     id: int
     created_at: datetime
     updated_at: datetime
-    
-    class Config:
-        from_attributes = True
 
-# FastAPI app
-app = FastAPI(
-    title="User Service",
-    description="Microservice for user management operations",
-    version="1.0.0",
-    docs_url="/docs",
-    redoc_url="/redoc"
-)
+    model_config = ConfigDict(from_attributes=True)
 
-# CORS middleware - restrict in production
-app.add_middleware(
-    CORSMiddleware,
-    allow_origins=["http://localhost:3000", "http://localhost:8000"],  # Add your frontend URLs
-    allow_credentials=True,
-    allow_methods=["GET", "POST", "PUT", "DELETE"],
-    allow_headers=["*"],
-)
 
-# Health check endpoint
+# -------------------------
+# FastAPI App + Prometheus
+# -------------------------
+app = FastAPI(title="User Service")
+Instrumentator().instrument(app).expose(app)
+
+# Proper Gauge registration
+#SERVICE_TOTAL_USERS = Gauge("service_total_users", "Total count of users", ["service"])
+
+try:
+    SERVICE_TOTAL_USERS = Gauge("service_total_users", "Total count of users", ["service"])
+except ValueError:
+    # Metric already exists, retrieve existing
+    for collector in REGISTRY._collector_to_names:
+        if "service_total_users" in REGISTRY._collector_to_names[collector]:
+            SERVICE_TOTAL_USERS = collector
+            break
+
+
 @app.get("/health")
-async def health_check():
-    """Health check endpoint"""
-    return {
-        "status": "healthy",
-        "service": "user-service",
-        "timestamp": datetime.utcnow().isoformat()
-    }
+def health():
+    return {"status": "ok"}
 
-# User endpoints
-@app.post("/users", response_model=User, status_code=201)
-async def create_user(user: UserCreate):
-    """Create a new user"""
-    global next_user_id
-    
-    # Check if user already exists
-    for existing_user in users_store.values():
-        if existing_user["email"] == user.email or existing_user["username"] == user.username:
-            raise HTTPException(
-                status_code=400, 
-                detail="User with this email or username already exists"
-            )
-    
-    # Create new user
-    new_user = {
-        "id": next_user_id,
-        "email": user.email,
-        "username": user.username,
-        "full_name": user.full_name,
-        "created_at": datetime.utcnow(),
-        "updated_at": datetime.utcnow()
-    }
-    
-    users_store[next_user_id] = new_user
-    next_user_id += 1
-    
-    return new_user
 
-@app.get("/users", response_model=List[User])
-async def get_users(skip: int = 0, limit: int = 100):
-    """Get all users with pagination"""
-    all_users = list(users_store.values())
-    return all_users[skip:skip + limit]
+@app.post("/users", response_model=UserOut, status_code=201)
+def create_user(user: UserCreate, db: Session = Depends(get_db)):
+    data = user.model_dump()
+    db_user = UserDB(**data)
+    db.add(db_user)
+    db.commit()
+    db.refresh(db_user)
+    return db_user
 
-@app.get("/users/{user_id}", response_model=User)
-async def get_user(user_id: int):
-    """Get a specific user by ID"""
-    if user_id not in users_store:
+
+@app.get("/users", response_model=List[UserOut])
+def list_users(skip: int = Query(0), limit: int = Query(10), db: Session = Depends(get_db)):
+    if skip < 0 or limit <= 0:
+        raise HTTPException(status_code=400, detail="Invalid pagination parameters")
+    return db.query(UserDB).offset(skip).limit(limit).all()
+
+
+@app.get("/users/{user_id}", response_model=UserOut)
+def get_user(user_id: int, db: Session = Depends(get_db)):
+    user = db.query(UserDB).filter(UserDB.id == user_id).first()
+    if not user:
         raise HTTPException(status_code=404, detail="User not found")
-    
-    return users_store[user_id]
-
-@app.put("/users/{user_id}", response_model=User)
-async def update_user(user_id: int, user_update: UserUpdate):
-    """Update a specific user"""
-    if user_id not in users_store:
-        raise HTTPException(status_code=404, detail="User not found")
-    
-    user = users_store[user_id]
-    
-    # Update fields
-    update_data = user_update.dict(exclude_unset=True)
-    for field, value in update_data.items():
-        user[field] = value
-    
-    user["updated_at"] = datetime.utcnow()
-    
     return user
 
-@app.delete("/users/{user_id}")
-async def delete_user(user_id: int):
-    """Delete a specific user"""
-    if user_id not in users_store:
+
+@app.put("/users/{user_id}", response_model=UserOut)
+def update_user(user_id: int, user_update: UserUpdate, db: Session = Depends(get_db)):
+    user = db.query(UserDB).filter(UserDB.id == user_id).first()
+    if not user:
         raise HTTPException(status_code=404, detail="User not found")
-    
-    del users_store[user_id]
-    
-    return {"message": "User deleted successfully"}
 
-# API metrics endpoint
+    for field, value in user_update.model_dump(exclude_unset=True).items():
+        setattr(user, field, value)
+
+    user.updated_at = datetime.now(timezone.utc)
+    db.commit()
+    db.refresh(user)
+    return user
+
+
+@app.delete("/users/{user_id}")
+def delete_user(user_id: int, db: Session = Depends(get_db)):
+    user = db.query(UserDB).filter(UserDB.id == user_id).first()
+    if not user:
+        raise HTTPException(status_code=404, detail="User not found")
+    db.delete(user)
+    db.commit()
+    return {"message": "User deleted"}
+
+
 @app.get("/metrics")
-async def get_metrics():
-    """Metrics endpoint for monitoring"""
-    return {
-        "service": "user-service",
-        "version": "1.0.0",
-        "uptime": "active",
-        "total_users": len(users_store),
-        "endpoints": [
-            "/health",
-            "/users",
-            "/users/{user_id}",
-            "/metrics"
-        ]
-    }
-
-if __name__ == "__main__":
-    import uvicorn
-    uvicorn.run(
-        "app:app",
-        host="0.0.0.0",
-        port=8001,
-        reload=True,
-        log_level="info"
-    )
+def metrics(db: Session = Depends(get_db)):
+    total_users = db.query(UserDB).count()
+    SERVICE_TOTAL_USERS.labels(service="user-service").set(total_users)
+    data = generate_latest()
+    return Response(content=data, media_type=CONTENT_TYPE_LATEST)

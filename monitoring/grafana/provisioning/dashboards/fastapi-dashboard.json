@@ -1,0 +1,68 @@
+{
+  "id": null,
+  "title": "FastAPI Microservices Dashboard",
+  "tags": ["fastapi", "microservices", "prometheus"],
+  "timezone": "browser",
+  "schemaVersion": 36,
+  "version": 1,
+  "refresh": "10s",
+  "panels": [
+    {
+      "type": "stat",
+      "title": "Total Requests - User Service",
+      "targets": [
+        {
+          "expr": "sum(increase(http_requests_total{service=\"user-service\"}[5m]))",
+          "legendFormat": "User Service"
+        }
+      ],
+      "gridPos": { "x": 0, "y": 0, "w": 6, "h": 4 }
+    },
+    {
+      "type": "stat",
+      "title": "Total Requests - Order Service",
+      "targets": [
+        {
+          "expr": "sum(increase(http_requests_total{service=\"order-service\"}[5m]))",
+          "legendFormat": "Order Service"
+        }
+      ],
+      "gridPos": { "x": 6, "y": 0, "w": 6, "h": 4 }
+    },
+    {
+      "type": "graph",
+      "title": "Request Duration (Latency)",
+      "targets": [
+        {
+          "expr": "rate(http_request_duration_seconds_sum[5m]) / rate(http_request_duration_seconds_count[5m])",
+          "legendFormat": "{{service}}"
+        }
+      ],
+      "yaxes": [{ "format": "s" }, { "format": "short" }],
+      "gridPos": { "x": 0, "y": 4, "w": 12, "h": 6 }
+    },
+    {
+      "type": "graph",
+      "title": "Error Rate (4xx/5xx)",
+      "targets": [
+        {
+          "expr": "sum(rate(http_requests_total{status=~\"4..|5..\"}[5m])) by (service)",
+          "legendFormat": "{{service}}"
+        }
+      ],
+      "yaxes": [{ "format": "req/s" }, { "format": "short" }],
+      "gridPos": { "x": 0, "y": 10, "w": 12, "h": 6 }
+    },
+    {
+      "type": "stat",
+      "title": "Service Uptime",
+      "targets": [
+        {
+          "expr": "up{job=~\"user-service|order-service\"}",
+          "legendFormat": "{{job}}"
+        }
+      ],
+      "gridPos": { "x": 0, "y": 16, "w": 12, "h": 4 }
+    }
+  ]
+}
