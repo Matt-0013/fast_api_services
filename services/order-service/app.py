@@ -91,7 +91,7 @@ class OrderBase(BaseModel):
     @field_validator("status")
     @classmethod
     def validate_status(cls, v):
-        allowed = {"pending", "completed", "cancelled"}
+        allowed = {"pending", "completed", "cancelled","processing"}
         if v not in allowed:
             raise ValueError(f"Status must be one of {allowed}")
         return v
@@ -233,3 +233,4 @@ def get_orders_by_user(user_id: int, db: Session = Depends(get_db)):
     if not orders:
         raise HTTPException(status_code=404, detail="No orders found for this user")
     return orders
+
